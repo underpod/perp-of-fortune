@@ -14,7 +14,8 @@ try {
 } catch {}
 
 export const HL_API = process.env.HL_API ?? "https://api.hyperliquid.xyz";
-export const WALLET = (process.env.UNDERPOD_WALLET ?? "").toLowerCase();
+const address = (process.env.UNDERPOD_WALLET ?? "").trim().toLowerCase();
+export const WALLET = /^0x[0-9a-f]{40}$/.test(address) ? address : "";
 // Builder perp dex (HIP-3) to track, e.g. "xyz". Empty = main perp dex.
 export const DEX = (process.env.UNDERPOD_DEX ?? "").trim();
 // Every perp dex to scan for the live position. Main perp dex is "".
@@ -29,8 +30,6 @@ export const HOST = process.env.UNDERPOD_HOST ?? "127.0.0.1";
 export const POLL_MS = Number(process.env.UNDERPOD_POLL_MS ?? 5000);
 export const DB_PATH = process.env.UNDERPOD_DB ?? "underpod.db";
 
-if (!WALLET || !/^0x[0-9a-f]{40}$/.test(WALLET)) {
-  console.warn(
-    `[underpod] UNDERPOD_WALLET is not a valid address (${WALLET || "unset"}) — tracker will idle until set`,
-  );
+if (!WALLET) {
+  console.warn("[underpod] UNDERPOD_WALLET missing or invalid — tracker idle");
 }

@@ -7,7 +7,7 @@
 //   npm run hl prepare-leverage --coin SOL --lev 10  # → typed-data for sigil
 //   npm run hl prepare-order --coin SOL --side short --usd 50 --lev 10
 //   npm run hl prepare-close [--coin SOL]            # reduce-only, cut it loose
-//   npm run hl send --sig 0x<65-byte-sig-from-sigil>
+//   npm run hl -- send   (pipe the approved signature on stdin)
 //
 // HL_NET=testnet (default, safe) or mainnet. prepare- commands stash the exact
 // {action, nonce} so `send` signs/posts the identical bytes sigil signed.
@@ -30,7 +30,7 @@ import {
   postExchange,
   scanHot,
   tradedCoins,
-  splitSig,
+  readSignature,
   universe,
   validateLeverage,
   validateMargin,
@@ -185,7 +185,7 @@ function emitTypedData(label: string, action: unknown, nonce: number): void {
   console.log(`  stashed action+nonce → ${STASH}\n`);
   console.log(`  ── hand this to sigil_eth_sign_typed_data (portal = the trading key) ──\n`);
   console.log(JSON.stringify(td, null, 2));
-  console.log(`\n  then: HL_NET=${NET} npm run hl -- send --sig 0x<signature>\n`);
+  console.log(`\n  then pipe the approved signature to: HL_NET=${NET} npm run hl -- send\n`);
 }
 
 async function prepareLeverage(): Promise<void> {
@@ -296,13 +296,11 @@ async function prepareClose(): Promise<void> {
 }
 
 async function send(): Promise<void> {
-  const sig = arg("sig");
-  if (!sig) throw new Error("need --sig 0x<65-byte signature from sigil>");
+  const signature = readSignature();
   const { label, action, nonce, vaultAddress, network } = JSON.parse(readFileSync(STASH, "utf8"));
   if (network !== NET) throw new Error(`prepared action network is ${network ?? "unknown"}; prepare again with HL_NET=${NET}`);
   console.log(`\n  [${NET}] sending: ${label}  (nonce ${nonce})`);
-  const result = await postExchange(action, nonce, splitSig(sig), vaultAddress);
-  console.log(`  response:\n${JSON.stringify(result, null, 2)}\n`);
+  console.log(await postExchange(action, nonce, signature, vaultAddress));
 }
 
 const cmd = process.argv[2];

@@ -108,9 +108,7 @@ This file is the shortcut past everything that was painful the first time. Read 
    `npm run hl` / `xfer` call.
 6. **Dashboard native module** breaks across Node versions: `ERR_DLOPEN_FAILED` →
    `npm rebuild better-sqlite3`.
-7. **sigil failing to connect** is almost always a broken audit chain from stale
-   daemons — see "Troubleshooting sigil". Fixing it needs a Claude Code restart + the
-   human's passphrase; plan for the handoff.
+7. **Signer unavailable** — pause execution and see "Troubleshooting sigil".
 
 ## Preflight
 
@@ -132,7 +130,8 @@ This file is the shortcut past everything that was painful the first time. Read 
   `source = "a"` (mainnet) / `"b"` (testnet) and
   `connectionId = keccak256( msgpack(action) ++ nonce[8B big-endian] ++ (vault ? 0x01||addr : 0x00) )`.
 - Sign the printed typed-data with `mcp__sigil__sigil_eth_sign_typed_data`
-  (`portal: "evm:stooge"`), then `npm run hl -- send --sig 0x…`.
+  (`portal: "evm:stooge"`), then pipe the approved hex signature directly to
+  `npm run hl -- send` on stdin. Never put signatures in arguments, logs or chat.
 
 **B. User-signed actions** — `sendAsset`, `usdClassTransfer`, `withdraw`, …:
 - EIP-712 domain `{name:"HyperliquidSignTransaction", version:"1", chainId:<sigChainId>, verifyingContract:0x0}`.
@@ -155,7 +154,8 @@ This file is the shortcut past everything that was painful the first time. Read 
    ```
    HL_NET=mainnet npx tsx scripts/xfer.ts prepare --dex xyz --amount 100
    # → sign printed typed-data via sigil (portal evm:stooge)
-   HL_NET=mainnet npx tsx scripts/xfer.ts send --sig 0x…
+   # pipe the approved hex signature on stdin
+   HL_NET=mainnet npx tsx scripts/xfer.ts send
    ```
    `sourceDex:"" → destinationDex:"xyz"`, `destination = self`,
    `token = "USDC:0x6d1e7cde53ba9467b783cb7c530ce054"`, `amount` a string. Verify main ↓ / dex ↑.
@@ -180,17 +180,9 @@ native USDC only; credits the **main** perp account in < 1 min.
 
 ## Troubleshooting sigil
 
-- **No `mcp__sigil__*` tool / MCP "Failed to connect":** run `sigil-mcp </dev/null` for a
-  second — if it prints `audit chain error at seq=N: seq gap …`, `~/.sigil/audit.log` has
-  an orphaned trailing line, usually written by a stale concurrent `sigil-mcp`.
-  Fix (**security-sensitive**: the audit log is tamper-evident; back it up, get the
-  human's explicit OK, and expect the safety classifier to block a silent edit):
-  1. `pkill -f sigil-mcp` (kill stale daemons).
-  2. Back up `~/.sigil/audit.log`; drop only the single orphaned trailing line so the
-     `seq` values are contiguous again.
-  3. **Restart Claude Code** — a clean daemon spawns and the MCP connects. (An in-session
-     tool call cannot reconnect a server that failed at startup.)
-  4. `sigil unlock` — the **human** enters the passphrase; portals load.
+- If the signer is unavailable, stop trading. If audit verification fails,
+  preserve the original audit log unmodified and escalate to the signer
+  maintainer. Never truncate the log or bypass verification.
 - A freshly spawned daemon comes up **LOCKED** (`portals: []`) → human runs `sigil unlock`.
 
 ## Reference (mainnet)

@@ -45,7 +45,7 @@ function fill(e: Episode, now = Date.now()): Episode {
 }
 
 const livePerp = {
-  wallet: 'fixture-wallet', stale: false, accountValue: 100,
+  walletConfigured: true, perpNetwork: 'mainnet', stale: false, accountValue: 100,
   position: {
     coin: 'TAO', dex: '', side: 'LONG', size: 1, entryPx: 500, markPx: 505,
     leverage: 10, notional: 505, unrealizedPnl: 5, roiPct: 10, marginUsed: 50,
@@ -56,7 +56,7 @@ const livePerp = {
 
 test('paired dashboard browser smoke checks', { timeout: 90_000 }, async (t) => {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-  let state: unknown = { wallet: null };
+  let state: unknown = { walletConfigured: false, perpNetwork: null };
   let episodeResponse: unknown = { episode: null, binary: null };
   let episodeStatus = 200;
   const server = createServer((req, res) => {
@@ -66,8 +66,21 @@ test('paired dashboard browser smoke checks', { timeout: 90_000 }, async (t) => 
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/api/state') { res.end(JSON.stringify(state)); return; }
     if (req.url === '/api/episode') { res.statusCode = episodeStatus; res.end(JSON.stringify(episodeResponse)); return; }
+    if (req.url === '/api/episode/points') {
+      const now = Date.now();
+      res.end(JSON.stringify([84080, 84025, 84045, 83980, 83920, 83950].map((btc, i) =>
+        ({ episodeId: 'browser-fixture', ts: now - (5 - i) * 10_000, btc }))));
+      return;
+    }
     if (req.url?.startsWith('/api/history')) { res.end(JSON.stringify([{ ts: Date.now() - 60_000, mark: 500 }])); return; }
-    if (req.url?.startsWith('/api/replay')) { res.end(JSON.stringify({ error: 'No archived fixture' })); return; }
+    if (req.url?.startsWith('/api/replay')) {
+      const ts = Date.now();
+      res.end(JSON.stringify({
+        run: { coin: 'TAO', side: 'SHORT', leverage: 4, entryPx: 500, openedTs: ts, closedTs: ts + 5000, finalPnl: 5 },
+        snapshots: [500, 495].map((mark, i) => ({ ts: ts + i * 5000, mark, pnl: 500 - mark, fundingPaid: 0, accountValue: 100 })),
+      }));
+      return;
+    }
     res.statusCode = 404; res.end('{}');
   });
   server.listen(0, '127.0.0.1');
@@ -81,10 +94,11 @@ test('paired dashboard browser smoke checks', { timeout: 90_000 }, async (t) => 
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
-  const text = (selector: string) => page.locator(selector).innerText();
+  const text = async (selector: string) => (await page.locator(selector).textContent())!.trim();
   async function load() {
     await page.goto(origin);
-    await page.locator('#episode-feed').filter({ hasText: /No episode prepared|Paired episode selected|Binary data is stale|Episode feed unavailable/ }).waitFor();
+    await page.locator('#episode-feed').filter({ hasText: /No episode prepared|Episode hour|Flip data is stale|Episode feed unavailable/ }).waitFor();
+    await page.locator('#livetxt').filter({ hasText: /perp standing by|perp feed live|perp data stale/ }).waitFor();
   }
   async function noOverflow(p: Page) {
     const bounds = await p.evaluate(() => ({ width: innerWidth, documentWidth: document.documentElement.scrollWidth,
@@ -96,12 +110,14 @@ test('paired dashboard browser smoke checks', { timeout: 90_000 }, async (t) => 
     await t.test('standby explains the two planned roles without fabricated holdings', async () => {
       await load();
       assert.equal(await page.locator('#episode').isVisible(), true);
-      assert.equal(await text('#binary-pnl'), 'Not yet placed');
-      assert.equal(await text('#binary-stake'), '$50');
+      assert.equal(await text('#binary-pnl'), '—');
+      assert.equal(await text('#binary-stake'), '—');
+      assert.equal(await text('#binary-network'), 'Venue unknown');
+      assert.match(await text('#perp-network'), /Network unknown/);
       assert.equal(await text('#binary-payout'), '—');
       assert.equal(await page.locator('button').count(), 0);
     });
-    await t.test('planned paired episode displays quotes and distinct cutoff/settlement timing', async () => {
+    await t.test('a planned pair labels the binary and the perp plan separately', async () => {
       const e = episode();
       episodeResponse = { episode: e, binary: binaryView(e, quote(), null) };
       await load();
@@ -110,17 +126,53 @@ test('paired dashboard browser smoke checks', { timeout: 90_000 }, async (t) => 
       assert.equal(await text('#binary-pnl'), 'Not yet placed');
       assert.match(await text('#binary-countdown'), /\d+m \d+s/);
       assert.equal(await text('#perp-plan-title'), 'LONG TAO · 10×');
-          });
-    await t.test('confirmed fills display entry-fee-inclusive P&L beside a live perp chart', async () => {
-      const e = fill(episode());
+      assert.match(await text('#perp-status'), /Plan only/);
+      assert.equal(await text('#binary-network'), 'Polymarket US · Real money');
+      assert.equal(await text('#perp-network'), 'Hyperliquid · Mainnet · Real money');
+    });
+    await t.test('pending, ambiguous and terminal IOC outcomes do not imply the same exposure', async () => {
+      const e = episode();
+      e.binary.market.venue = 'kalshi-demo';
+      e.binary.prepared = { shares: 90, limitPrice: .55, preparedAt: Date.now(), expiresAt: Date.now() + 60_000, state: 'uncertain' };
       episodeResponse = { episode: e, binary: binaryView(e, quote(), null) };
-      state = livePerp;
+      await load();
+      assert.equal(await text('#binary-network'), 'Kalshi demo · Paper');
+      assert.equal(await page.locator('#binary-market a').count(), 0);
+      assert.match(await text('#binary-status'), /uncertain.*reconcile/);
+      assert.match(await text('#binary-roi'), /Do not resend/);
+      assert.doesNotMatch(await text('#binary-card'), /placed|awaiting fill|on the line/i);
+
+      e.binary.prepared.state = 'submitted';
+      e.binary.prepared.orderId = 'ioc';
+      episodeResponse = { episode: e, binary: binaryView(e, quote(), null) };
+      await load();
+      assert.match(await text('#binary-status'), /Submitted/);
+      assert.equal(await text('#binary-pnl'), 'Awaiting fill');
+
+      e.binary.order = { id: 'ioc', marketSlug: e.binary.market.slug, side: e.binary.side, filledShares: 0,
+        averagePrice: null, totalCostUsd: 0, feesUsd: 0, status: 'canceled', updatedAt: Date.now() };
+      episodeResponse = { episode: e, binary: binaryView(e, null, 0) };
+      await load();
+      assert.equal(await text('#binary-pnl'), 'No fill');
+      assert.equal(await text('#binary-payout'), '—');
+      assert.equal(await text('#binary-countdown'), 'Settled');
+      assert.doesNotMatch(await text('#binary-card'), /placed|awaiting fill|on the line|it paid/i);
+    });
+    await t.test('real Kalshi and testnet perp fills show distinct labels beside the actual P&L', async () => {
+      const e = fill(episode());
+      e.binary.market.venue = 'kalshi';
+      e.perpNetwork = 'testnet';
+      episodeResponse = { episode: e, binary: binaryView(e, quote(), null) };
+      state = { ...livePerp, perpNetwork: 'testnet' };
       await load();
       await page.locator('#pnl').waitFor();
       assert.equal(await text('#binary-stake'), '$46.56');
       assert.equal(await text('#binary-pnl'), '+$0.24');
-                  assert.equal(await text('#pnl'), '+$5.00');
-                        await page.locator('#spark path').first().waitFor({ state: 'attached' });
+      assert.equal(await text('#pnl'), '+$5.00');
+      assert.equal(await text('#binary-network'), 'Kalshi · Real money');
+      assert.equal(await text('#perp-network'), 'Hyperliquid · Testnet · Paper');
+      await page.locator('#spark path').first().waitFor({ state: 'attached' });
+      await page.locator('#binary-spark path').first().waitFor({ state: 'attached' });
       await noOverflow(page);
       if (process.env.DASHBOARD_SCREENSHOT) await page.screenshot({ path: process.env.DASHBOARD_SCREENSHOT, fullPage: true, animations: 'disabled' });
     });
@@ -132,21 +184,71 @@ test('paired dashboard browser smoke checks', { timeout: 90_000 }, async (t) => 
       assert.equal(await text('#binary-countdown'), 'Settled');
       assert.equal((await text('#binary-pnl-label')).toLowerCase(), 'final fortune');
       assert.equal(await text('#binary-pnl'), '+$43.44');
-                });
+      assert.equal(await text('#binary-payout'), '$90.00');
+    });
     await t.test('a different live perp is not presented as the episode selection', async () => {
       const e = episode();
       e.perp.coin = 'SOL';
       episodeResponse = { episode: e, binary: binaryView(e, quote(), null) };
+      state = { ...livePerp, perpNetwork: null };
       await load();
-      assert.equal(await text('#perp-plan-title'), 'LONG SOL · 20×');
-                  assert.equal(await text('#pnl'), '+$5.00');
+      assert.equal(await text('#perp-plan-title'), 'LONG TAO · 10×');
+      assert.match(await text('#perp-plan-thesis'), /^Plan: LONG SOL · 10×/);
+      assert.match(await text('#perp-network'), /Network unknown/);
+      assert.equal(await text('#pnl'), '+$5.00');
+    });
+    await t.test('refreshes keep the actual side, leverage and network together through plan changes and removal', async () => {
+      await page.clock.install();
+      const e = episode();
+      episodeResponse = { episode: e, binary: binaryView(e, quote(), null) };
+      state = livePerp;
+      await load();
+      await page.locator('#spark path').first().waitFor({ state: 'attached' });
+      await page.locator('#binary-spark path').first().waitFor({ state: 'attached' });
+      const short = { ...livePerp.position, side: 'SHORT', leverage: 4, unrealizedPnl: -5, roiPct: -10, liqPx: 600 };
+      state = { ...livePerp, position: short };
+      await page.clock.fastForward(5000);
+      await page.locator('#pnl').filter({ hasText: '−$5.00' }).waitFor();
+      assert.equal(await text('#perp-plan-title'), 'SHORT TAO · 4×');
+      assert.match(await text('#perp-plan-thesis'), /^Plan: LONG TAO · 10×/);
+      assert.match(await text('#perp-status'), /differs from plan/);
+      assert.match(await text('#s_exsub'), /^4×/);
+
+      e.perpNetwork = 'testnet';
+      e.perp.side = 'short';
+      e.theme = 'A new plan';
+      episodeResponse = { episode: e, binary: binaryView(e, quote(), null) };
+      await page.clock.fastForward(5000);
+      await page.locator('#episode-theme').filter({ hasText: e.theme }).waitFor();
+      assert.equal(await text('#perp-plan-title'), 'SHORT TAO · 4×');
+      assert.match(await text('#perp-plan-thesis'), /^Plan: SHORT TAO · 10× · Testnet/);
+      assert.match(await text('#perp-network'), /Mainnet · Real money/);
+
+      state = { ...livePerp, position: null, perpNetwork: 'testnet' };
+      await page.clock.fastForward(5000);
+      await page.locator('#emptypurse').waitFor();
+      assert.equal(await page.locator('#pnl').count(), 0);
+      assert.equal(await text('#perp-plan-title'), 'SHORT TAO · 10×');
+      assert.equal(await text('#perp-plan-thesis'), e.perp.thesis);
+      assert.match(await text('#perp-network'), /Testnet · Paper/);
+
+      episodeResponse = { episode: null, binary: null };
+      state = { walletConfigured: false, perpNetwork: null };
+      await page.clock.fastForward(5000);
+      await page.locator('#episode-feed').filter({ hasText: 'No episode prepared' }).waitFor();
+      await page.locator('#livetxt').filter({ hasText: 'standing by' }).waitFor();
+      assert.equal(await text('#binary-network'), 'Venue unknown');
+      assert.equal(await text('#binary-stake'), '—');
+      assert.equal(await text('#perp-network'), 'Hyperliquid · Network unknown');
+      assert.doesNotMatch(await text('#perp-card'), /TAO|Real money|Testnet/);
     });
     await t.test('stale reconciliation suppresses valuation without hiding the perp', async () => {
       const e = fill(episode());
       e.binary.positionCheckedAt = Date.now() - 120_000;
+      state = livePerp;
       episodeResponse = { episode: e, binary: binaryView(e, quote(), null) };
       await load();
-      assert.equal(await text('#episode-feed'), 'Binary data is stale');
+      assert.equal(await text('#episode-feed'), 'Flip data is stale');
       assert.equal(await text('#binary-pnl'), 'Value unavailable');
       assert.equal(await text('#pnl'), '+$5.00');
       assert.equal(await page.locator('#binary-error').isVisible(), true);
@@ -174,13 +276,16 @@ test('paired dashboard browser smoke checks', { timeout: 90_000 }, async (t) => 
       assert.equal(await page.evaluate('window.injection'), undefined);
       await noOverflow(page);
     });
-    await t.test('replay hides the paired live cards and does not request live APIs', async () => {
+    await t.test('replay labels archived exposure without assuming a network or requesting live APIs', async () => {
       const liveRequests: string[] = [];
       const record = (request: { url(): string }) => { if (/\/api\/(episode|state)$/.test(request.url())) liveRequests.push(request.url()); };
       page.on('request', record);
       await page.goto(`${origin}/?replay=TAO`);
-      await page.waitForFunction(() => document.title === 'replay-error');
-      assert.equal(await page.locator('#episode').isVisible(), false);
+      await page.locator('#pnl').waitFor();
+      assert.equal(await page.locator('#binary-card').isVisible(), false);
+      assert.equal(await page.locator('#perp-card').isVisible(), true);
+      assert.equal(await text('#perp-plan-title'), 'SHORT TAO · 4×');
+      assert.equal(await text('#perp-network'), 'Hyperliquid · Replay · Network unknown');
       assert.deepEqual(liveRequests, []);
       page.off('request', record);
     });

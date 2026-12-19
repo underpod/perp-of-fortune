@@ -77,6 +77,8 @@
       .leg { padding: 22px 22px 18px; min-width: 0; display: flex; flex-direction: column; }
       .leg-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
       .leg-role { color: var(--gold-deep); font-size: 10px; letter-spacing: .18em; text-transform: uppercase; }
+      .leg-network { display: block; margin-top: 4px; color: var(--parch); font-size: 11px; font-weight: 700; }
+      .leg-network[data-real] { color: var(--ember); }
       .leg-status { color: var(--gold); font-size: 10px; text-align: right; }
       .leg h2 { font-family: "Cinzel", serif; font-weight: 700; color: var(--parch); font-size: clamp(24px, 3vw, 36px); margin: 8px 0 2px; text-transform: uppercase; letter-spacing: 0.04em; overflow-wrap: anywhere; }
       .leg h2 .side-long, .leg h2 .side-up { color: var(--profit); }
@@ -174,13 +176,16 @@
         </div>
         <div class="duo">
           <article class="card leg" id="binary-card" aria-labelledby="binary-title">
-            <div class="leg-top"><span class="leg-role">01 · The coin flip</span><span id="binary-status" class="leg-status">Awaiting selection</span></div>
+            <div class="leg-top">
+              <div><span class="leg-role">01 · The coin flip</span><span id="binary-network" class="leg-network">Venue unknown</span></div>
+              <span id="binary-status" class="leg-status">Awaiting selection</span>
+            </div>
             <h2 id="binary-title">Bitcoin · <span class="side-up">UP</span> or <span class="side-down">DOWN</span></h2>
             <p id="binary-market" class="leg-sub">Will Bitcoin finish the hour above the line?</p>
             <div class="bigrow">
               <div>
                 <div id="binary-pnl-label" class="pnllabel">The flip</div>
-                <div id="binary-pnl" class="pnl idle">Not yet placed</div>
+                <div id="binary-pnl" class="pnl idle">—</div>
                 <div id="binary-roi" class="roi"></div>
               </div>
               <div class="depthread"><b id="binary-countdown">—</b><div id="binary-clock-label" class="depthsub">until the bell</div></div>
@@ -199,7 +204,10 @@
           </article>
 
           <article class="card leg chartcard" id="perp-card" aria-labelledby="perp-plan-title">
-            <div class="leg-top"><span class="leg-role">02 · The wild card</span><span id="perp-status" class="leg-status">Hyperliquid</span></div>
+            <div class="leg-top">
+              <div><span class="leg-role">02 · The wild card</span><span id="perp-network" class="leg-network">Hyperliquid · Network unknown</span></div>
+              <span id="perp-status" class="leg-status">Standing by</span>
+            </div>
             <h2 id="perp-plan-title">The theme's perp</h2>
             <p id="perp-plan-thesis" class="leg-sub">A perpetual position chosen for this episode's theme.</p>
             <div id="stage"></div>
@@ -231,7 +239,8 @@
       const finite = (n) => typeof n === "number" && Number.isFinite(n);
       const signed = (n) => (n >= 0 ? "+$" : "−$") + fmtUsd(Math.abs(n)).slice(1);
       const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-      let episodeData = null, episodeLoading = false, livePerpState = null;
+      const standbyBinary = $("binary-card").cloneNode(true);
+      let episodeData = null, episodeLoading = false, livePerpState = null, perpLoading = false;
       let pointCache = [], pointsAt = 0, pointsFor = null;
 
       // ── The coin flip ───────────────────────────────────────────────────
@@ -242,7 +251,7 @@
         const start = binary?.startsAt ?? plan.startsAt, end = binary?.endsAt ?? plan.endsAt;
         const now = Date.now();
         const cd = $("binary-countdown"), label = $("binary-clock-label");
-        if (binary?.status === "settled") { cd.textContent = "Settled"; label.textContent = "the result is in"; }
+        if (finite(binary?.settlementValue)) { cd.textContent = "Settled"; label.textContent = "market result is in"; }
         else if (now >= end) { cd.textContent = "Closed"; label.textContent = "awaiting the result"; }
         else {
           const upcoming = now < start;
@@ -254,7 +263,13 @@
 
       function renderBinary(episode, binary) {
         const plan = episode.binary, m = plan.market, side = binary?.side || plan.side;
-        const venue = binary?.venueLabel || "";
+        const venue = binary?.venue ?? m.venue;
+        const real = venue === "kalshi" || venue === "polymarket-us";
+        const badge = $("binary-network");
+        badge.textContent = venue === "kalshi" ? "Kalshi · Real money"
+          : venue === "polymarket-us" ? "Polymarket US · Real money"
+          : venue === "kalshi-demo" ? "Kalshi demo · Paper" : "Venue unknown";
+        badge.toggleAttribute("data-real", real);
         const strike = m.priceToBeat;
         $("binary-title").innerHTML = `Bitcoin · <span class="side-${side}">${side.toUpperCase()}</span>`;
         const what = finite(strike)
@@ -263,33 +278,48 @@
         let link = "";
         try {
           const url = new URL(binary?.marketUrl);
-          const hosts = ["polymarket.us", "kalshi.com"];
-          if (url.protocol === "https:" && hosts.some((h) => url.hostname === h || url.hostname.endsWith(`.${h}`))) link = ` <a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(venue)} ↗</a>`;
+          // The Kalshi market URL points at production even for a demo contract.
+          const host = venue === "kalshi" ? "kalshi.com" : "polymarket.us";
+          if (real && url.protocol === "https:" && (url.hostname === host || url.hostname.endsWith(`.${host}`))) link = ` <a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">Market ↗</a>`;
         } catch {}
-        $("binary-market").innerHTML = esc(what) + (link || (venue ? ` <span>${esc(venue)}</span>` : ""));
-        const statuses = { planned: "Selected · not yet placed", submitted: "Placed · awaiting fill", live: "In play", awaiting_result: "Closed · result pending", settled: "Settled", unavailable: "Data unavailable" };
-        $("binary-status").textContent = statuses[binary?.status] || "Selected · not yet placed";
+        $("binary-market").innerHTML = esc(what) + link;
+        const closed = Date.now() >= m.endsAt || finite(binary?.settlementValue);
+        const status = binary?.status;
+        const statuses = {
+          planned: closed ? "Closed · no order" : "Selected · not yet placed",
+          uncertain: "Submission uncertain · reconcile",
+          submitted: closed ? "Submitted · check fill" : "Submitted · awaiting fill",
+          unfilled: "Attempt ended · no fill",
+          live: "In play", awaiting_result: "Closed · result pending", settled: "Settled",
+        };
+        $("binary-status").textContent = statuses[status] || "Data unavailable";
 
         const filled = finite(binary?.shares) && binary.shares > 0;
         const settled = binary?.status === "settled";
         const pnlKnown = filled && finite(binary.pnlUsd);
         const pnl = $("binary-pnl");
         pnl.className = "pnl" + (pnlKnown ? binary.pnlUsd >= 0 ? " up" : " down" : " idle");
-        pnl.textContent = pnlKnown ? signed(binary.pnlUsd) : filled ? "Value unavailable" : binary?.status === "submitted" ? "Awaiting fill" : "Not yet placed";
-        $("binary-pnl-label").textContent = filled ? settled ? "Final fortune" : "The flip, live" : "The flip";
+        pnl.textContent = pnlKnown ? signed(binary.pnlUsd) : filled ? "Value unavailable"
+          : status === "uncertain" ? "Check order" : status === "unfilled" ? "No fill"
+          : status === "submitted" ? (closed ? "Check fill" : "Awaiting fill")
+          : status === "planned" ? (closed ? "No order" : "Not yet placed") : "Unavailable";
+        $("binary-pnl-label").textContent = settled ? "Final fortune" : status === "live" ? "The flip, live" : "The flip";
         const basis = filled && finite(binary.costUsd) && finite(binary.feesUsd) ? binary.costUsd + binary.feesUsd : null;
         $("binary-roi").textContent = pnlKnown && finite(binary.roiPct)
           ? `${binary.roiPct >= 0 ? "+" : ""}${binary.roiPct.toFixed(1)}% on ${fmtUsd(basis)} staked`
-          : filled ? "" : `Up to ${fmtUsd(plan.budgetUsd, 0)} on the line. Right roughly doubles it; wrong loses it.`;
+          : status === "uncertain" ? "Acceptance unknown. Reconcile before any further order. Do not resend."
+          : status === "unfilled" ? "No contracts filled."
+          : status === "planned" && !closed ? `Budget up to ${fmtUsd(plan.budgetUsd, 0)}, including fees.` : "";
 
         $("binary-stake-label").textContent = filled ? "The stake" : "The budget";
         $("binary-stake").textContent = filled ? (basis !== null ? fmtUsd(basis) : "—") : fmtUsd(plan.budgetUsd, 0);
         $("binary-stake-sub").textContent = filled ? `${binary.shares.toLocaleString("en-US", { maximumFractionDigits: 2 })} contracts, fees included` : "fees included";
-        $("binary-payout").textContent = filled ? fmtUsd(binary.winPayoutUsd) : "—";
-        $("binary-payout-label").textContent = settled ? (binary.settlementValue === 1 ? "It paid" : "It paid") : "Pays if right";
-        $("binary-payout").className = "v " + (settled ? (finite(binary.exitValueUsd) && binary.exitValueUsd > 0 ? "profit" : "bleed") : "profit");
-        if (settled) $("binary-payout").textContent = finite(binary.exitValueUsd) ? fmtUsd(binary.exitValueUsd) : "—";
-        $("binary-payout-sub").textContent = settled ? (binary.settlementValue === 1 ? `${side.toUpperCase()} was right` : `${side.toUpperCase()} was wrong`) : "wrong pays nothing";
+        const payout = settled ? binary.exitValueUsd : binary?.winPayoutUsd;
+        $("binary-payout").textContent = filled && finite(payout) ? fmtUsd(payout) : "—";
+        $("binary-payout-label").textContent = settled || !filled ? "Payout" : "Pays if right";
+        $("binary-payout").className = "v" + (filled && finite(payout) ? payout > 0 ? " profit" : " bleed" : "");
+        $("binary-payout-sub").textContent = settled ? (finite(payout) ? "account verified" : "not verified")
+          : filled ? "wrong pays nothing" : "";
         $("binary-strike").textContent = finite(strike) ? fmtUsd(strike, 0) : "—";
         $("binary-strike-sub").textContent = finite(strike) ? `${side.toUpperCase()} wins ${side === "up" ? "above" : "below"} it` : "set when the hour opens";
 
@@ -299,15 +329,15 @@
         updateBinaryClock();
       }
 
-      async function refreshPoints(episode) {
+      async function refreshPoints(episode, signal) {
         const now = Date.now();
         if (pointsFor !== episode.id || now - pointsAt > 10_000) {
           try {
-            const res = await fetch("/api/episode/points");
+            const res = await fetch("/api/episode/points", { signal });
             if (res.ok) { pointCache = await res.json(); pointsFor = episode.id; pointsAt = now; }
           } catch {}
         }
-        return pointCache.filter((p) => finite(p.btc) && p.btc > 0).map((p) => ({ ts: p.ts, mark: p.btc }));
+        return pointCache.filter((p) => p.episodeId === episode.id && finite(p.btc) && p.btc > 0).map((p) => ({ ts: p.ts, mark: p.btc }));
       }
 
       // Bitcoin against the line, across the hour. The losing side of the line
@@ -317,7 +347,7 @@
         const x0 = Math.min(startsAt, pts[0]?.ts ?? startsAt), x1 = endsAt;
         const vals = pts.map((p) => p.mark);
         if (finite(strike)) vals.push(strike);
-        if (!vals.length) { svg.innerHTML = ""; return; }
+        if (!vals.length) { svg.innerHTML = ""; coinEl.style.display = priceEl.style.display = "none"; return; }
         let lo = Math.min(...vals), hi = Math.max(...vals);
         const padY = Math.max((hi - lo) * 0.25, hi * 0.0015, 1);
         lo -= padY; hi += padY;
@@ -325,7 +355,7 @@
         const sy = (v) => padT + (1 - (v - lo) / Math.max(1e-9, hi - lo)) * (H - padT - padB);
         const last = pts[pts.length - 1];
         const winning = settledValue !== null && settledValue !== undefined
-          ? (side === "up") === (settledValue === 1)
+          ? settledValue === 1
           : last && finite(strike) ? (side === "up" ? last.mark > strike : last.mark < strike) : null;
         const col = winning === null ? "#f5c518" : winning ? "#74e6a0" : "#e2384c";
         let layers = "";
@@ -362,12 +392,17 @@
         if (first) { void coinEl.offsetWidth; for (const el of [coinEl, priceEl]) el.style.transition = ""; }
       }
 
-      async function renderEpisode(data) {
-        episodeData = data;
+      async function renderEpisode(data, signal) {
         const episode = data?.episode, binary = data?.binary;
+        if (episodeData?.episode && episodeData.episode.id !== episode?.id) {
+          $("binary-card").replaceWith(standbyBinary.cloneNode(true));
+          pointCache = []; pointsFor = null;
+        }
+        episodeData = data;
+        renderPerpHeader();
         if (!episode) {
           $("episode-theme").textContent = "Two wagers. One episode.";
-          $("episode-feed").textContent = "No episode prepared";
+          $("episode-feed").textContent = data?.error ? "Episode unavailable" : "No episode prepared";
           $("binary-error").hidden = true;
           return;
         }
@@ -375,12 +410,9 @@
         $("episode-feed").textContent = binary?.stale ? "Flip data is stale" : `Episode hour ${clock(episode.startsAt)} – ${clock(episode.endsAt)}`;
         renderBinary(episode, binary);
         const m = episode.binary.market;
-        $("perp-plan-title").innerHTML = `<span class="side-${episode.perp.side}">${esc(episode.perp.side)}</span> ${esc(episode.perp.coin)} · ${esc(episode.perp.leverage)}×`;
-        $("perp-plan-thesis").textContent = episode.perp.thesis;
-        renderPerpStatus();
         try {
-          const pts = await refreshPoints(episode);
-          strikechart($("binary-spark"), pts, m.priceToBeat, binary?.side || episode.binary.side, m.startsAt, m.endsAt, $("coin"), $("coinprice"), binary?.settlementValue ?? null);
+          const pts = await refreshPoints(episode, signal);
+          strikechart($("binary-spark"), pts, m.priceToBeat, binary?.side || episode.binary.side, m.startsAt, m.endsAt, $("coin"), $("coinprice"), binary?.shares > 0 ? binary.settlementValue : null);
         } catch {}
       }
 
@@ -392,7 +424,7 @@
         try {
           const response = await fetch("/api/episode", { signal: controller.signal });
           if (!response.ok) throw new Error("Episode data is temporarily unavailable.");
-          await renderEpisode(await response.json());
+          await renderEpisode(await response.json(), controller.signal);
         } catch {
           $("episode-feed").textContent = "Episode feed unavailable";
           $("binary-error").hidden = false;
@@ -406,12 +438,31 @@
       }
 
       // ── The wild card ───────────────────────────────────────────────────
-      function renderPerpStatus() {
-        const selection = episodeData?.episode?.perp, position = livePerpState?.position;
-        const matches = selection && position && position.coin === selection.coin && position.side.toLowerCase() === selection.side;
-        $("perp-status").textContent = !livePerpState?.wallet ? "Hyperliquid · standing by"
-          : matches ? (livePerpState.stale ? "Hyperliquid · stale" : "In play · Hyperliquid")
-          : position ? "Hyperliquid · another position is open" : "Hyperliquid · not yet placed";
+      const perpEnvironment = (network) => network === "mainnet" ? "Mainnet · Real money"
+        : network === "testnet" ? "Testnet · Paper" : "Network unknown";
+
+      // Either feed can refresh first. A position always owns the heading above
+      // its financials; a different plan is context, never the exposure.
+      function renderPerpHeader(position = livePerpState?.walletConfigured ? livePerpState.position : null) {
+        const episode = episodeData?.episode, plan = episode?.perp;
+        const shown = position || plan;
+        const network = position || !plan ? livePerpState?.perpNetwork : episode.perpNetwork;
+        const badge = $("perp-network");
+        badge.textContent = REPLAY ? "Hyperliquid · Replay · Network unknown" : `Hyperliquid · ${perpEnvironment(network)}`;
+        badge.toggleAttribute("data-real", !REPLAY && network === "mainnet");
+
+        const different = plan && position && (plan.coin !== position.coin || plan.side !== position.side.toLowerCase()
+          || plan.leverage !== position.leverage || episode.perpNetwork !== network);
+        const status = REPLAY ? "Archived position" : livePerpState?.stale && livePerpState.walletConfigured ? "Stale"
+          : position ? "In play" : livePerpState?.walletConfigured ? "No position" : "Standing by";
+        $("perp-status").textContent = different ? `${status} · differs from plan` : plan && !position ? `Plan only · ${status}` : status;
+        $("perp-plan-title").innerHTML = shown
+          ? `<span class="${shown.side.toLowerCase() === "long" ? "side-long" : "side-short"}">${esc(shown.side.toUpperCase())}</span> ${esc(shown.coin)} · ${esc(shown.leverage)}×`
+          : "The theme's perp";
+        $("perp-plan-thesis").textContent = different
+          ? `Plan: ${plan.side.toUpperCase()} ${plan.coin} · ${plan.leverage}× · ${perpEnvironment(episode.perpNetwork)}. ${plan.thesis}`
+          : plan ? plan.thesis : position ? `entry ${pxFmt(position.entryPx)} · afloat ${fmtAge(position.ageMs)}`
+          : "A perpetual position chosen for this episode's theme.";
       }
 
       // Mark-price chart with the entry line and the liquidation "bar" — a red
@@ -523,8 +574,8 @@
       // Build the DOM once per mode and UPDATE values in place each tick — never
       // rebuild innerHTML on a refresh (that's what made the chart flicker and
       // killed the ship's animation). Atomic SVG swap + cached history = no flash.
-      let mode = null, builtCoin = null;
-      let histCache = null, histCoin = null, histAt = 0;
+      let mode = null, builtCoin = null, builtSide = null, builtNetwork = null;
+      let histCache = null, histAt = 0;
 
       function renderStandby() {
         if (mode === "standby") return;
@@ -542,7 +593,7 @@
              <p>The wild card has not filled yet — or its voyage has already ended.</p>
              <p style="font-style:normal;font-family:'JetBrains Mono',monospace;font-size:13px">The purse: <b id="emptypurse" style="color:var(--gold)"></b></p></div>`;
         }
-        $("emptypurse").textContent = fmtUsd(state.accountValue || 0);
+        $("emptypurse").textContent = `${fmtUsd(state.accountValue)} · ${perpEnvironment(state.perpNetwork)}`;
       }
 
       function buildPosition() {
@@ -575,13 +626,12 @@
       async function render(p, state, replayPts) {
         const px = (v) => fmtUsd(v, v < 10 ? 4 : 2);
         const pnlUp = p.unrealizedPnl >= 0;
-        if (mode !== "position" || builtCoin !== p.coin) {
-          mode = "position"; builtCoin = p.coin; buildPosition();
+        if (mode !== "position" || builtCoin !== p.coin || builtSide !== p.side || builtNetwork !== state.perpNetwork) {
+          mode = "position"; builtCoin = p.coin; builtSide = p.side; builtNetwork = state.perpNetwork;
+          histCache = null;
+          buildPosition();
         }
-        if (!episodeData?.episode || REPLAY) {
-          $("perp-plan-title").innerHTML = `<span class="${p.side === "LONG" ? "side-long" : "side-short"}">${esc(p.side)}</span> ${esc(p.coin)} · ${esc(p.leverage)}×`;
-          $("perp-plan-thesis").textContent = `entry ${px(p.entryPx)} · afloat ${fmtAge(p.ageMs)}`;
-        }
+        if (REPLAY) renderPerpHeader(p);
 
         const drown = Math.round(p.drownPct);
         const dead = drown >= 96;
@@ -612,29 +662,31 @@
 
         // chart: persisted <svg>, atomic redraw; refetch the 72h history at most
         // every 20s, just append the live mark in between — no blank flash.
-        try {
-          let pts;
-          if (replayPts) {
-            pts = replayPts;
-          } else {
-            const now = Date.now();
-            if (!histCache || histCoin !== p.coin || now - histAt > 20000) {
-              histCache = await (await fetch(`/api/history?coin=${encodeURIComponent(p.coin)}&hours=72`)).json();
-              histCoin = p.coin; histAt = now;
-            }
-            pts = histCache.map((h) => ({ ts: h.ts, mark: h.mark })).filter((h) => h.mark > 0);
-            pts.push({ ts: Date.now(), mark: p.markPx });
+        let pts = replayPts;
+        if (!pts) {
+          const now = Date.now();
+          if (!histCache || now - histAt > 20000) {
+            try {
+              const response = await fetch(`/api/history?coin=${encodeURIComponent(p.coin)}&hours=72`, { signal: AbortSignal.timeout(4000) });
+              if (response.ok) { histCache = await response.json(); histAt = now; }
+            } catch { /* The current mark still belongs on the chart. */ }
           }
-          pricechart($("spark"), pts, p.entryPx, p.liqPx, p.side, pnlUp, $("ship"), dead);
-        } catch {}
+          pts = (histCache || []).filter((h) => h.mark > 0);
+          pts.push({ ts: now, mark: p.markPx });
+        }
+        pricechart($("spark"), pts, p.entryPx, p.liqPx, p.side, pnlUp, $("ship"), dead);
       }
 
       async function tick() {
+        if (perpLoading) return;
+        perpLoading = true;
         try {
-          const state = await (await fetch("/api/state")).json();
+          const response = await fetch("/api/state", { signal: AbortSignal.timeout(12000) });
+          if (!response.ok) throw new Error("Perp feed unavailable");
+          const state = await response.json();
           livePerpState = state;
-          renderPerpStatus();
-          if (!state.wallet) {
+          renderPerpHeader();
+          if (!state.walletConfigured) {
             $("livedot").className = "dot standby";
             $("livetxt").textContent = "perp standing by — no wallet armed";
             return renderStandby();
@@ -646,9 +698,11 @@
           else renderEmpty(state);
         } catch {
           if (livePerpState) livePerpState = { ...livePerpState, stale: true };
-          renderPerpStatus();
+          renderPerpHeader();
           $("livedot").className = "dot stale";
           $("livetxt").textContent = "perp feed unavailable";
+        } finally {
+          perpLoading = false;
         }
       }
       // ── Replay mode ──────────────────────────────────────────────────────
@@ -777,6 +831,7 @@
 
       if (REPLAY) {
         document.body.classList.add("replay");
+        renderPerpHeader();
         runReplay().catch((e) => {
           console.error(e);
           $("livetxt").textContent = "the archive would not speak";

@@ -104,9 +104,9 @@ The selected coin, side, margin, leverage and network are pinned:
 
 ```bash
 HL_NET=mainnet npm run hl -- prepare-leverage --episode
-# sigil approval → HL_NET=mainnet npm run hl -- send --sig 0x…
+# pipe approved signature on stdin → HL_NET=mainnet npm run hl -- send
 HL_NET=mainnet npm run hl -- prepare-order --episode
-# sigil approval → HL_NET=mainnet npm run hl -- send --sig 0x…
+# pipe approved signature on stdin → HL_NET=mainnet npm run hl -- send
 ```
 
 Use the selected network; mainnet still requires human financial approval.
@@ -140,8 +140,10 @@ Every state-changing call follows the same three beats:
    `{action, nonce}` to a tmp file, and prints the EIP-712 typed-data.
 2. **sign** — hand that typed-data to `sigil_eth_sign_typed_data` (portal = the
    trading key). The human approves the signature. This is the bit.
-3. **send** — `npm run hl -- send --sig 0x…` posts the *identical* stashed
-   bytes with sigil's signature to `/exchange`.
+3. **send** — pipe the approved hex signature (not JSON) directly from the
+   signer into `npm run hl -- send`. Never put the signature in a command
+   argument or shell history. The CLI sends the stashed action with that
+   signature to `/exchange`. An acknowledgement does not prove a fill.
 
 The nonce is `Date.now()` at prepare time; Hyperliquid accepts a generous
 window, so a dramatic pause between prepare and send is fine.
@@ -174,7 +176,7 @@ compose: a listener phrase can pick from the full universe.
 
 ```bash
 npm run hl -- prepare-leverage --coin SOL --lev 10
-# → sign with sigil → npm run hl -- send --sig 0x…
+# → pipe approved signature on stdin → npm run hl -- send
 ```
 
 Isolated margin on purpose: the liquidation math is clean, and a liquidation
@@ -184,7 +186,7 @@ only eats that position's margin, not the whole purse.
 
 ```bash
 npm run hl -- prepare-order --coin SOL --side short --usd 50 --lev 10
-# → sign with sigil → npm run hl -- send --sig 0x…
+# → pipe approved signature on stdin → npm run hl -- send
 ```
 
 `--usd` is the **margin** committed; notional = usd × lev. The order is a
@@ -207,7 +209,7 @@ master account, not the agent key that signs).
 ```bash
 npm run close                              # closes the largest open position
 npm run close -- --coin SOL                # or name it (npm run hl prepare-close works too)
-# → sign with sigil → npm run hl -- send --sig 0x…
+# → pipe approved signature on stdin → npm run hl -- send
 ```
 
 HIP-3 builder perps are addressed as `dex:COIN` (e.g. `--coin xyz:DRAM`);
@@ -222,8 +224,8 @@ the tracker sees the liquidation fill and logs the ending honestly.
 
 ## If something breaks live
 
-- `send` rejects with a signature error → the stash and the signed bytes
-  drifted; re-run the `prepare-*` step and sign the fresh typed-data.
+- `send` doesn't confirm success → check fills, balances and outstanding orders
+  before preparing another action. Don't retry an uncertain submission.
 - IOC didn't fill (thin testnet book) → re-run `prepare-order` with a bigger
   `--slippage`.
 - Wheel picked a coin `prepare-order` rejects → shouldn't happen anymore (the

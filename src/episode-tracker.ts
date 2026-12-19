@@ -22,7 +22,7 @@ export interface EpisodeQuote {
 }
 
 export interface BinaryView {
-  status: "planned" | "submitted" | "live" | "awaiting_result" | "settled" | "unavailable";
+  status: "planned" | "uncertain" | "submitted" | "unfilled" | "live" | "awaiting_result" | "settled" | "unavailable";
   side: "up" | "down";
   venue: BinaryVenueId;
   venueLabel: string;
@@ -45,11 +45,24 @@ export interface BinaryView {
   error: string | null;
 }
 
+function orderStatus(b: Episode["binary"], shares: number | null, resolved: boolean, now: number): BinaryView["status"] {
+  // A canceled IOC can still own a partial fill. Conversely, a public market
+  // result says nothing about whether an unconfirmed order ever landed.
+  if (shares !== null) return resolved ? "settled" : now >= b.market.endsAt ? "awaiting_result" : "live";
+  if (b.order?.filledShares === 0 && /^(?:ORDER_STATE_)?(?:cancelled|canceled|rejected|expired|unfilled)$/i.test(b.order.status)) return "unfilled";
+  const state = b.prepared?.state;
+  if (state === "sending" || state === "uncertain") return "uncertain";
+  if (b.order || state === "submitted") return "submitted";
+  if (!state && b.attempts?.length) return "unfilled";
+  return "planned";
+}
+
 export function binaryView(e: Episode, quote: EpisodeQuote | null, yesSettlement: number | null, now = Date.now()): BinaryView {
   const b = e.binary, m = b.market, receipt = b.order;
   const shares = receipt && receipt.filledShares > 0 ? receipt.filledShares : null;
-  const settlementValue = yesSettlement === null ? null : b.side === "up" ? yesSettlement : 1 - yesSettlement;
-  const status = settlementValue !== null ? "settled" : now >= m.endsAt ? "awaiting_result" : shares !== null ? "live" : receipt || b.prepared?.state === "submitted" || b.prepared?.state === "uncertain" || b.prepared?.state === "sending" ? "submitted" : "planned";
+  const result = b.finalSettlement?.yesValue ?? yesSettlement;
+  const settlementValue = result === null ? null : b.side === "up" ? result : 1 - result;
+  const status = orderStatus(b, shares, settlementValue !== null, now);
   const reconciliationStale = shares !== null && (!b.finalSettlement && now - (b.positionCheckedAt ?? 0) > 60_000 || !!b.reconciliationError);
   const quoteExpected = now >= m.startsAt - 90_000 && now < m.endsAt;
   const quoteStale = quoteExpected && (!quote || now - quote.updatedAt > POLL_MS * 3);
@@ -72,7 +85,8 @@ export function binaryView(e: Episode, quote: EpisodeQuote | null, yesSettlement
     pnlUsd: pnl, roiPct: pnl !== null && basis && basis > 0 ? pnl / basis * 100 : null,
     winPayoutUsd: shares, settlementValue, updatedAt: now,
     stale: reconciliationStale || (settlementValue === null && quoteStale),
-    error: b.reconciliationError ?? (reconciliationStale ? "Refresh the binary account using episode sync-binary --watch." : null),
+    error: b.reconciliationError ? "Account reconciliation required. The fill and holdings may differ."
+      : reconciliationStale ? "Binary holdings need a fresh account check." : null,
   };
 }
 
@@ -137,20 +151,19 @@ export class EpisodeTracker {
       ]);
       const quote = quoteResult.status === "fulfilled" ? quoteResult.value : null;
       this.recordPoint(episode, quote, priceResult.status === "fulfilled" ? priceResult.value : null, now);
-      const settlement = episode.binary.finalSettlement?.yesValue ?? (settlementResult.status === "fulfilled" ? settlementResult.value : null);
-      const view = binaryView(episode, quote, settlement, now);
-      if (quoteResult.status === "rejected" && settlement === null) view.error = "Binary quotes unavailable; the thematic perp continues independently.";
-      if (settlementResult.status === "rejected") view.error = "The binary result could not be verified yet.";
+      const view = binaryView(episode, quote, settlementResult.status === "fulfilled" ? settlementResult.value : null, now);
+      if (quoteResult.status === "rejected" && view.settlementValue === null) view.error = "Binary quotes unavailable; the thematic perp continues independently.";
+      if (settlementResult.status === "rejected" && view.settlementValue === null) view.error = "The binary result could not be verified yet.";
       this.state = { episode, binary: view };
-    } catch (err) {
-      this.state = { episode, binary: { ...binaryView(episode, null, null, now), stale: true, error: err instanceof Error ? err.message : "Binary market unavailable" } };
+    } catch {
+      this.state = { episode, binary: { ...binaryView(episode, null, null, now), stale: true, error: "Binary market unavailable" } };
     }
   }
 
   start(): void {
     const loop = async () => {
-      try { await this.tick(); } catch (err) {
-        this.state = { episode: null, binary: null, error: err instanceof Error ? err.message : "Episode unavailable" };
+      try { await this.tick(); } catch {
+        this.state = { episode: null, binary: null, error: "Episode unavailable" };
       }
       setTimeout(() => void loop(), POLL_MS).unref();
     };

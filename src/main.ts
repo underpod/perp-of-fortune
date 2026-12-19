@@ -1,4 +1,4 @@
-import { DB_PATH, WALLET } from "./config.js";
+import { DB_PATH } from "./config.js";
 import { startServer } from "./server.js";
 import { Store } from "./store.js";
 import { Tracker } from "./tracker.js";
@@ -10,7 +10,3 @@ tracker.start();
 const episodeTracker = new EpisodeTracker(null, undefined, store);
 episodeTracker.start();
 startServer(tracker, store, undefined, episodeTracker);
-
-console.log(
-  `[underpod] permanent underpod — tracking ${WALLET || "(no wallet set)"}`,
-);

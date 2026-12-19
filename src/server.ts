@@ -4,11 +4,27 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { HOST, PORT } from "./config.js";
 import type { EpisodeTracker } from "./episode-tracker.js";
+import type { Episode } from "./episode.js";
 import type { Store } from "./store.js";
 import type { Tracker } from "./tracker.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(__dirname, "..", "public");
+
+// Receipts, order attempts and reconciliation details stay with the operator.
+function publicPlan(e: Episode) {
+  const { id, theme, startsAt, endsAt, perpNetwork, perp, binary } = e;
+  const { side, coin, leverage, thesis } = perp;
+  const { venue, priceToBeat } = binary.market;
+  return {
+    id, theme, startsAt, endsAt, perpNetwork,
+    perp: { side, coin, leverage, thesis },
+    binary: {
+      side: binary.side, budgetUsd: binary.budgetUsd,
+      market: { venue, startsAt, endsAt, priceToBeat },
+    },
+  };
+}
 
 // tracker may be null (e.g. the render script): the server then only serves the
 // static dash + the archive APIs, which is all a replay needs. port 0 = ephemeral.
@@ -23,7 +39,7 @@ export function startServer(
     const send = (code: number, type: string, body: string | Buffer) => {
       res.writeHead(code, {
         "Content-Type": type,
-        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "same-origin",
         "Cache-Control": "no-store",
       });
       res.end(body);
@@ -33,10 +49,14 @@ export function startServer(
 
     try {
       if (url.pathname === "/api/state") {
-        return json(tracker ? tracker.current : { wallet: "" });
+        if (!tracker) return json({ walletConfigured: false });
+        const { wallet, perpNetwork, stale, accountValue, position } = tracker.current;
+        return json({ walletConfigured: !!wallet, perpNetwork, stale, accountValue, position });
       }
       if (url.pathname === "/api/episode") {
-        return json(episodeTracker ? episodeTracker.current : { episode: null, binary: null });
+        if (!episodeTracker) return json({ episode: null, binary: null });
+        const { episode, binary, error } = episodeTracker.current;
+        return json({ episode: episode && publicPlan(episode), binary, error });
       }
       if (url.pathname === "/api/episode/points") {
         return json(episodeTracker ? episodeTracker.points() : []);

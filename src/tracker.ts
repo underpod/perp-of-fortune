@@ -9,6 +9,11 @@ import {
 import { Store } from "./store.js";
 import { readEpisode } from "./episode.js";
 
+const HL_ENDPOINTS = {
+  mainnet: "https://api.hyperliquid.xyz",
+  testnet: "https://api.hyperliquid-testnet.xyz",
+};
+
 // The derived, dashboard-facing view of the tracked position.
 export interface PositionView {
   coin: string;
@@ -33,6 +38,7 @@ export interface PositionView {
 
 export interface TrackerState {
   wallet: string;
+  perpNetwork: keyof typeof HL_ENDPOINTS | null;
   dex: string; // dex being rendered (the one holding the position, or best-funded when idle)
   updatedTs: number;
   accountValue: number;
@@ -122,6 +128,7 @@ function openFillTs(fills: Fill[], coin: string): number | null {
 export class Tracker {
   private state: TrackerState = {
     wallet: WALLET,
+    perpNetwork: null,
     dex: "",
     updatedTs: 0,
     accountValue: 0,
@@ -167,7 +174,9 @@ export class Tracker {
   async tick(): Promise<void> {
     if (!WALLET) return;
     const episode = readEpisode();
-    const api = episode ? (episode.perpNetwork === "mainnet" ? "https://api.hyperliquid.xyz" : "https://api.hyperliquid-testnet.xyz") : HL_API;
+    const api = episode ? HL_ENDPOINTS[episode.perpNetwork] : HL_API;
+    // Report only the network of this snapshot, never a custom endpoint or a new plan's network.
+    const perpNetwork = api === HL_ENDPOINTS.mainnet ? "mainnet" : api === HL_ENDPOINTS.testnet ? "testnet" : null;
     this.store.bindScope(`${api}|${WALLET}`, { allowUnscopedHistory: !episode });
     const episodeDex = episode?.perp.coin.includes(":") ? episode.perp.coin.split(":")[0]! : "";
     // An episode pins the thematic position, including its builder dex.
@@ -185,10 +194,8 @@ export class Tracker {
               markAndFunding(dex, api),
             ]);
             return { dex, chs, ctx };
-          } catch (err) {
-            console.error(
-              `[underpod] dex "${dex || "main"}" scan failed: ${err instanceof Error ? err.message : err}`,
-            );
+          } catch {
+            console.error(`[underpod] dex "${dex || "main"}" scan failed`);
             return null;
           }
         }),
@@ -252,6 +259,7 @@ export class Tracker {
         )[0];
       this.state = {
         wallet: WALLET,
+        perpNetwork,
         dex: primary?.dex ?? "",
         updatedTs: now,
         accountValue: Number(primary?.chs.marginSummary.accountValue ?? 0),
@@ -312,6 +320,7 @@ export class Tracker {
 
     this.state = {
       wallet: WALLET,
+      perpNetwork,
       dex: winner.dex,
       updatedTs: now,
       accountValue: Number(topChs.marginSummary.accountValue),
@@ -325,8 +334,8 @@ export class Tracker {
     const loop = async () => {
       try {
         await this.tick();
-      } catch (err) {
-        console.error(`[underpod] tick: ${err instanceof Error ? err.message : err}`);
+      } catch {
+        console.error("[underpod] Perp refresh failed. Check the episode, tracker scope and connectivity.");
       }
     };
     void loop();

@@ -70,9 +70,16 @@ npm run dev               # dash on http://localhost:4749
 ```
 
 The server binds to loopback (`127.0.0.1`) by default. Set `UNDERPOD_WALLET` to the
-account holding the perp. With an episode selected, the tracker pins that exact
-coin, direction, network and builder dex. Without an episode it retains its
-legacy largest-position view.
+public address holding the perp, **never a private key**. An invalid address
+leaves the tracker idle. The dashboard shows whether a wallet is configured,
+not its address. Keep operator credentials out of the project directory.
+
+With an episode selected, the tracker follows its coin, network and builder dex.
+The dashboard distinguishes the planned position from the actual direction
+and leverage, and labels each venue independently. A submission with an
+unknown outcome needs reconciliation, not another order. A terminal order
+with zero fills is not an open bet. Without an episode, the tracker shows the
+largest position.
 
 The pair and binary receipts persist in ignored `underpod-episode.json`;
 `UNDERPOD_EPISODE` overrides the path. `plan --replace` archives the previous

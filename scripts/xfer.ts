@@ -3,11 +3,11 @@
 // dex. Signed by the principal via the HyperliquidSignTransaction domain, then
 // POSTed to /exchange. Schema per @nktkas/hyperliquid.
 //   npm run xfer -- prepare --dex xyz --amount 100
-//   npm run xfer -- send --sig 0x…
+//   npx tsx scripts/xfer.ts send   (pipe the approved signature on stdin)
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFileSync, writeFileSync } from "node:fs";
-import { splitSig, NET, IS_MAINNET, API } from "./hllib.js";
+import { exchangeReceipt, readSignature, NET, IS_MAINNET, API } from "./hllib.js";
 
 const STASH = join(tmpdir(), "underpod-xfer-pending.json");
 const USDC = "USDC:0x6d1e7cde53ba9467b783cb7c530ce054"; // mainnet canonical USDC (spotMeta)
@@ -68,16 +68,15 @@ async function main() {
     console.log(`[${NET}] prepared: sendAsset $${amount} "${sourceDex}" -> "${destinationDex}"  (nonce ${nonce})`);
     console.log(JSON.stringify(typedData));
   } else if (cmd === "send") {
-    const sig = arg("sig");
-    if (!sig) throw new Error("need --sig");
+    const signature = readSignature();
     const { action, nonce } = JSON.parse(readFileSync(STASH, "utf8"));
-    const body = JSON.stringify({ action, nonce, signature: splitSig(sig) });
+    const body = JSON.stringify({ action, nonce, signature });
     const res = await fetch(`${API}/exchange`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body,
     });
-    console.log(`HTTP ${res.status}: ${await res.text()}`);
+    console.log(await exchangeReceipt(res));
   } else {
     throw new Error("usage: xfer <prepare|send>");
   }

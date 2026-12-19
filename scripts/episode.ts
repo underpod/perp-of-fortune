@@ -22,16 +22,23 @@ const { values: args, positionals } = parseArgs({ allowPositionals: true, option
 // Operator-only credentials file, outside the repo and never read by the dashboard:
 // ${XDG_CONFIG_HOME:-~/.config}/perp-of-fortune/operator.env (KALSHI_* / PM_US_* lines only).
 // Real environment variables win.
-try {
+function privateClient(venue: BinaryVenueId) {
   const file = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "perp-of-fortune", "operator.env");
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    const m = line.match(/^\s*((?:KALSHI|PM_US)_[A-Z0-9_]+)\s*=\s*("?)(.*?)\2\s*$/);
-    if (m && process.env[m[1]!] === undefined) process.env[m[1]!] = m[3]!;
+  const env: NodeJS.ProcessEnv = Object.create(process.env);
+  let contents: string;
+  try {
+    contents = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Cannot read operator.env");
+    return binaryOperator(venue, env);
   }
-} catch {}
-// Public market data per venue; credentials are read only inside binaryOperator().
+  for (const line of contents.split("\n")) {
+    const m = line.match(/^\s*((?:KALSHI|PM_US)_[A-Z0-9_]+)\s*=\s*("?)(.*?)\2\s*$/);
+    if (m && env[m[1]!] === undefined) env[m[1]!] = m[3]!;
+  }
+  return binaryOperator(venue, env);
+}
 const publicData = (venue: BinaryVenueId) => binaryMarketData(venue);
-const privateClient = (venue: BinaryVenueId) => binaryOperator(venue, process.env);
 const required = (name: keyof typeof args): string => {
   const value = args[name];
   if (typeof value !== "string" || !value.trim()) throw new Error(`--${name} is required`);

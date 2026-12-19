@@ -68,6 +68,55 @@ test("preview validates the DOWN YES-price convention and total budget", () => {
   assert.throws(() => verifyPreview(response, request, 48, 0.0695), /budget/);
 });
 
+test("a send without confirmation needs reconciliation even after the market resolves", () => {
+  const e = fixture();
+  const prepared = { shares: 80, limitPrice: 0.6, preparedAt: now, expiresAt: now + 60_000 };
+  for (const state of ["sending", "uncertain"] as const) {
+    e.binary.prepared = { ...prepared, state };
+    assert.equal(binaryView(e, quote(), null, now).status, "uncertain");
+    const resolved = binaryView(e, null, 0, e.endsAt);
+    assert.equal(resolved.status, "uncertain");
+    assert.equal(resolved.settlementValue, 1);
+    assert.equal(resolved.pnlUsd, null);
+  }
+  e.binary.prepared = { ...prepared, state: "submitted", orderId: "accepted" };
+  assert.equal(binaryView(e, quote(), null, now).status, "submitted");
+});
+
+test("a terminal zero-fill IOC is distinct from a pending order and a canceled partial fill", () => {
+  const e = filled();
+  const receipt = e.binary.order!;
+  e.binary.prepared = { state: "submitted", orderId: receipt.id, shares: 100, limitPrice: 0.6, preparedAt: now, expiresAt: now + 60_000 };
+  for (const status of ["canceled", "cancelled", "ORDER_STATE_CANCELED", "ORDER_STATE_REJECTED", "expired", "unfilled"]) {
+    e.binary.order = { ...receipt, status, filledShares: 0, averagePrice: null, totalCostUsd: 0, feesUsd: 0 };
+    assert.equal(binaryView(e, quote(), null, now).status, "unfilled");
+    const resolved = binaryView(e, null, 0, e.endsAt);
+    assert.equal(resolved.status, "unfilled");
+    assert.equal(resolved.pnlUsd, null);
+    assert.equal(resolved.exitValueUsd, null);
+  }
+  e.binary.order!.status = "ORDER_STATE_NEW";
+  assert.equal(binaryView(e, quote(), null, now).status, "submitted");
+  e.binary.order = { ...receipt, status: "ORDER_STATE_CANCELED" };
+  const partial = binaryView(e, quote(), null, now);
+  assert.equal(partial.status, "live");
+  assert.equal(partial.shares, 80);
+  assert.equal(partial.exitValueUsd, 39.2);
+  assert.equal(binaryView(e, null, null, e.endsAt).status, "awaiting_result");
+  e.binary.finalSettlement = { shares: 80, yesValue: 0, payoutUsd: 80, verifiedAt: e.endsAt };
+  const settled = binaryView(e, null, null, e.endsAt);
+  assert.equal(settled.status, "settled");
+  assert.equal(settled.pnlUsd, 38.61);
+});
+
+test("a new preparation supersedes the previous rejected attempt", () => {
+  const e = fixture();
+  e.binary.attempts = [{ preparedAt: now - 60_000, outcome: "rejected" }];
+  assert.equal(binaryView(e, quote(), null, now).status, "unfilled");
+  e.binary.prepared = { state: "prepared", shares: 80, limitPrice: 0.6, preparedAt: now, expiresAt: now + 60_000 };
+  assert.equal(binaryView(e, quote(), null, now).status, "planned");
+});
+
 test("unfilled, stale, shallow or unknown-fee receipts do not fabricate usable P&L", () => {
   assert.equal(binaryView(fixture(), quote(), null, now).pnlUsd, null);
   assert.ok(Math.abs(binaryView(filled(), quote(), null, now).pnlUsd! - (-2.19)) < 1e-8);
@@ -83,7 +132,10 @@ test("public resolution alone cannot claim an account payout or erase external s
   e.binary.finalSettlement = { shares: 80, yesValue: 0, payoutUsd: 80, verifiedAt: now };
   assert.equal(binaryView(e, null, 0, now + 100_000).pnlUsd, 38.61);
   e.binary.reconciliationError = "External sale";
-  assert.equal(binaryView(e, null, 0, now).pnlUsd, null);
+  const mismatch = binaryView(e, null, 0, now);
+  assert.equal(mismatch.pnlUsd, null);
+  assert.match(mismatch.error!, /reconciliation required/);
+  assert.doesNotMatch(mismatch.error!, /External sale/);
 });
 
 test("quotes cannot claim executable exit value at or after the binary cutoff", () => {
@@ -104,7 +156,7 @@ test("a retired order book cannot suppress a separately confirmed binary result"
   const e = filled();
   e.endsAt = e.binary.market.endsAt = now - 1;
   e.binary.finalSettlement = { shares: 80, yesValue: 0, payoutUsd: 80, verifiedAt: now };
-  const tracker = new EpisodeTracker({ getQuote: async () => { throw new Error("Book retired"); }, getSettlement: async () => 0 }, () => e);
+  const tracker = new EpisodeTracker({ getQuote: async () => { throw new Error("Book retired"); }, getSettlement: async () => 0 }, () => e, null, async () => null);
   await tracker.tick();
   assert.equal(tracker.current.binary?.status, "settled");
   assert.equal(tracker.current.binary?.settlementValue, 1);
@@ -185,14 +237,23 @@ test("a flipped episode perp stays visible and closes the old side's row", (t) =
       return Response.json([]);
     };
     const tracker = new Tracker(store);
+    assert.equal(tracker.current.perpNetwork, null);
     await tracker.tick();
+    assert.equal(tracker.current.perpNetwork, "testnet");
     assert.equal(tracker.current.position?.side, "SHORT");
     assert.equal(store.getOpen("SOL").side, "SHORT");
     assert.equal(store.closedLog().length, 1);
+    // Without an episode the tracker follows HL_API; an unrecognized URL
+    // must not be promoted to either mainnet or testnet based on a substring.
+    process.env.UNDERPOD_EPISODE += ".missing";
+    const standalone = new Tracker(new Store(":memory:"));
+    await standalone.tick();
+    assert.equal(standalone.current.perpNetwork, null);
+    assert.equal(standalone.current.position?.side, "SHORT");
   `;
   const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], {
     cwd: process.cwd(), encoding: "utf8",
-    env: { ...process.env, UNDERPOD_WALLET: wallet, UNDERPOD_EPISODE: episodePath, UNDERPOD_DEXES: "" },
+    env: { ...process.env, UNDERPOD_WALLET: wallet, UNDERPOD_EPISODE: episodePath, UNDERPOD_DEXES: "", HL_API: "https://api.hyperliquid.xyz.example.invalid" },
   });
   assert.equal(result.status, 0, result.stderr);
 });

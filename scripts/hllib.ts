@@ -15,7 +15,7 @@ const { keccak256 } = jsSha3;
 // Featherweight .env loader (tsx doesn't load one) — real env vars win.
 try {
   for (const line of readFileSync(".env", "utf8").split("\n")) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*("?)(.*?)\2\s*$/);
+    const m = line.match(/^\s*(HL_NET|UNDERPOD_(?:WALLET|DEX|DEXES|EPISODE))\s*=\s*("?)(.*?)\2\s*$/);
     if (m && process.env[m[1]!] === undefined) process.env[m[1]!] = m[3]!;
   }
 } catch {}
@@ -309,13 +309,28 @@ export function agentTypedData(
   };
 }
 
-// Split a 65-byte hex signature into HL's {r,s,v} shape.
-export function splitSig(hex: string): { r: string; s: string; v: number } {
-  const s = hex.startsWith("0x") ? hex.slice(2) : hex;
-  if (s.length !== 130) throw new Error(`expected 65-byte sig, got ${s.length / 2} bytes`);
+// Never put an approved signature in process arguments, command history or logs.
+export function readSignature() {
+  if (process.stdin.isTTY || process.argv.includes("--sig")) {
+    throw new Error("Pipe the approved signature on stdin; do not pass it as an argument");
+  }
+  const s = readFileSync(0, "utf8").trim().replace(/^0x/, "");
+  if (!/^[0-9a-fA-F]{130}$/.test(s)) throw new Error("Expected a 65-byte hex signature on stdin");
   let v = parseInt(s.slice(128, 130), 16);
   if (v < 27) v += 27;
   return { r: "0x" + s.slice(0, 64), s: "0x" + s.slice(64, 128), v };
+}
+
+// Venue responses can echo the submitted request. Acknowledgement isn't proof of a fill.
+export async function exchangeReceipt(res: Response): Promise<string> {
+  if (!res.ok) throw new Error(`/exchange HTTP ${res.status}; reconcile before retrying`);
+  const data = await res.json().catch(() => null);
+  if (data?.status !== "ok") throw new Error("Exchange did not confirm success; reconcile before retrying");
+  const statuses = data.response?.data?.statuses;
+  if (Array.isArray(statuses) && statuses.some((item) => item?.error)) {
+    throw new Error("Exchange reported an order error; check fills before retrying");
+  }
+  return "Exchange acknowledged the request. Verify actual fills or balances.";
 }
 
 export async function postExchange(
@@ -323,13 +338,11 @@ export async function postExchange(
   nonce: number,
   signature: { r: string; s: string; v: number },
   vaultAddress: string | null = null,
-): Promise<unknown> {
+): Promise<string> {
   const res = await fetch(`${API}/exchange`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action, nonce, signature, vaultAddress }),
   });
-  const json = await res.json();
-  if (!res.ok) throw new Error(`/exchange ${res.status}: ${JSON.stringify(json)}`);
-  return json;
+  return exchangeReceipt(res);
 }
